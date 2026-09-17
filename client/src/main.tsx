@@ -29,15 +29,18 @@ import {
   ShieldCheck,
   ArrowRight,
   Volume2,
+  CalendarClock,
 } from "lucide-react";
 import "./desk.css";
 import { VoiceControls } from "./VoiceControls";
 import { GraphPanel } from "./GraphPanel";
 import { BrowserPanel } from "./BrowserPanel";
 import { MonitorSettings, ReminderForm } from "./JobControls";
+import { ScheduledTasks } from "./ScheduledTasks";
+import { Markdown } from "./Markdown";
 
 type Workspace = "personal" | "lunna";
-type View = "chat" | "memory" | "mailbox" | "activity" | "settings";
+type View = "chat" | "memory" | "mailbox" | "tasks" | "activity" | "settings";
 type Session = {
   authenticated: boolean;
   csrf: string;
@@ -517,6 +520,7 @@ function Desk({
     { id: "chat" as const, title: "Chat", icon: MessageSquare },
     { id: "memory" as const, title: "Memory", icon: Brain },
     { id: "mailbox" as const, title: "Mailbox", icon: Mail },
+    { id: "tasks" as const, title: "Tasks", icon: CalendarClock },
     { id: "activity" as const, title: "Activity", icon: Activity },
     { id: "settings" as const, title: "Settings", icon: Settings },
   ];
@@ -645,7 +649,7 @@ function Desk({
                   <div className="message-label">
                     {item.role === "user" ? "You" : "Jarvis"}
                   </div>
-                  <div>{item.content}</div>
+                  <Markdown content={item.content} />
                   {item.role === "assistant" &&
                     item.id.startsWith("assistant:") && (
                       <button
@@ -668,7 +672,7 @@ function Desk({
                   <div className="message-label">
                     Jarvis <span className="working">Working</span>
                   </div>
-                  <div>{running.answer || "..."}</div>
+                  <Markdown content={running.answer || "..."} />
                 </article>
               )}
               {lastTurn &&
@@ -1136,6 +1140,19 @@ function Desk({
             </details>}
           </section>
         )}
+        {view === "tasks" && (
+          <ScheduledTasks
+            key={`${workspace}:${contextVersion}`}
+            workspace={workspace}
+            request={api}
+            act={act}
+            busy={busy}
+            onFollowUpInChat={(followUp) => {
+              setMessage(followUp);
+              setView("chat");
+            }}
+          />
+        )}
         {view === "activity" && (
           <section className="content">
             <h2>Reminders</h2>
@@ -1166,7 +1183,7 @@ function Desk({
                     </IconButton>
                   )}
                 </div>
-                <p>{notice.text}</p>
+                <Markdown content={notice.text} />
               </article>
             ))}
             <h2>Jobs</h2>

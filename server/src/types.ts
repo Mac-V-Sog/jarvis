@@ -50,3 +50,91 @@ export interface Integration {
   attempts?: number;
   browserChannel?: "chromium" | "msedge";
 }
+
+export type TaskStatus = "draft" | "scheduled" | "paused" | "archived";
+export type TaskScheduleType = "one_off" | "daily" | "weekdays" | "weekly";
+export type TaskModelRole = "main" | "economy" | "briefing";
+export type TaskResultPolicy = "all" | "changes_only";
+export type TaskNotifyPolicy = "in_app" | "none";
+
+export interface TaskSource {
+  id: string;
+  label: string;
+  url: string;
+  sessionId: string;
+  allowedOrigins: string[];
+  freshnessHours?: number;
+}
+
+export interface ScheduledTask {
+  id: string;
+  workspaceId: WorkspaceKey;
+  title: string;
+  instructions: string;
+  kind: "browser_agent";
+  status: TaskStatus;
+  scheduleType: TaskScheduleType;
+  scheduleTime: string;
+  timezone: string;
+  modelRole: TaskModelRole;
+  maxRuntimeSeconds: number;
+  maxToolSteps: number;
+  maxSpendUsd: number;
+  resultPolicy: TaskResultPolicy;
+  notifyPolicy: TaskNotifyPolicy;
+  sources: TaskSource[];
+  upstreamTaskIds: string[];
+  revision: number;
+  activeGrantRevision: number | null;
+  nextRun: string | null;
+  lastRun: string | null;
+  lastStatus: string | null;
+  createdAt: string;
+  createdByTurnId: string | null;
+}
+
+export interface TaskRunFinding {
+  title: string;
+  link?: string;
+  snippet?: string;
+  deadline?: string;
+  category?: string;
+}
+
+export interface TaskRunObservation {
+  url: string;
+  title?: string;
+  snippet?: string;
+  observedAt: string;
+}
+
+export interface TaskRun {
+  id: string;
+  taskId: string;
+  workspaceId: WorkspaceKey;
+  scheduledSlot: string | null;
+  triggerType: "scheduled" | "manual";
+  status: "running" | "completed" | "interrupted" | "failed" | "cancelled";
+  grantRevision: number;
+  operationId: string;
+  summary: string | null;
+  findings: TaskRunFinding[] | null;
+  observations: TaskRunObservation[] | null;
+  changed: boolean;
+  error: string | null;
+  usagePence: number;
+  startedAt: string;
+  finishedAt: string | null;
+  createdAt: string;
+}
+
+export interface BrowserSessionRecord {
+  id: string;
+  workspaceId: WorkspaceKey;
+  label: string;
+  channel: "chromium" | "msedge";
+  startUrl: string;
+  status: "needs_user" | "ready";
+  lastLoginAt: string | null;
+  createdAt: string;
+}

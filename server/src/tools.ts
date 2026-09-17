@@ -12,6 +12,8 @@ import { FixtureApiConnector, type MailboxFixture } from "./mailbox.js";
 import type { ManagedBrowser } from "./browser.js";
 import { outlookOrigin, type OutlookBrowser } from "./outlook-browser.js";
 import { monitoringSchema } from "./integrations.js";
+import type { TaskService } from "./tasks.js";
+import type { TaskBrowser } from "./task-browser.js";
 
 export function taskTools(
   input: TurnInput,
@@ -25,6 +27,8 @@ export function taskTools(
   fixture?: MailboxFixture,
   browser?: ManagedBrowser,
   outlook?: OutlookBrowser,
+  tasks?: TaskService,
+  _taskBrowser?: TaskBrowser,
 ) {
   let selectedId = input.integrationId;
   const selected = () => {
@@ -93,6 +97,103 @@ export function taskTools(
         async ({ id, action }) => {
           signal.throwIfAborted();
           return result(scheduler.controlReminder(input.workspaceId, id, action));
+        },
+      ),
+      tool(
+        "create_scheduled_task",
+        "Create a draft or activated recurring scheduled task for this workspace. Returns the task ID, configuration summary, and next run time. Owner approval is required to activate background runs.",
+        {
+          title: z.string().trim().min(1).max(120),
+          instructions: z.string().trim().min(1).max(8000),
+          scheduleType: z
+            .enum(["one_off", "daily", "weekdays", "weekly"])
+            .default("daily"),
+          scheduleTime: z
+            .string()
+            .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+            .default("08:00"),
+          timezone: z.string().default("Europe/Oslo"),
+          modelRole: z.enum(["main", "economy", "briefing"]).default("main"),
+          maxSpendUsd: z.number().positive().max(5).default(0.25),
+          sources: z
+            .array(
+              z.object({
+                label: z.string(),
+                url: z.string().url(),
+                sessionId: z.string(),
+                allowedOrigins: z.array(z.string().url()).optional(),
+              }),
+            )
+            .optional(),
+          activate: z.boolean().default(false),
+        },
+        async (args) => {
+          signal.throwIfAborted();
+          if (!tasks) throw new AppError(503, "Task service not available");
+          const created = tasks.createTask(input.workspaceId, {
+            ...args,
+            createdByTurnId: input.turnId,
+          });
+          return result({
+            task: created,
+            approvalNeeded: !created.activeGrantRevision,
+            message:
+              created.status === "scheduled"
+                ? "Task activated and scheduled."
+                : "Task draft saved. Use Scheduled Tasks or chat to approve activation.",
+          });
+        },
+      ),
+      tool(
+        "list_scheduled_tasks",
+        "List scheduled tasks configured in this workspace, with their status, schedule, next run, and latest run result.",
+        {},
+        async () => {
+          signal.throwIfAborted();
+          if (!tasks) throw new AppError(503, "Task service not available");
+          return result({ tasks: tasks.listTasks(input.workspaceId) });
+        },
+      ),
+      tool(
+        "control_scheduled_task",
+        "Control a scheduled task in this workspace (activate, pause, resume, run_now, archive).",
+        {
+          id: z.string(),
+          action: z.enum(["activate", "pause", "resume", "run_now", "archive"]),
+        },
+        async ({ id, action }) => {
+          signal.throwIfAborted();
+          if (!tasks) throw new AppError(503, "Task service not available");
+          if (action === "activate") {
+            return result({ task: tasks.activateTask(input.workspaceId, id) });
+          }
+          if (action === "pause") {
+            return result({ task: tasks.pauseTask(input.workspaceId, id) });
+          }
+          if (action === "resume") {
+            return result({ task: tasks.resumeTask(input.workspaceId, id) });
+          }
+          if (action === "archive") {
+            return result({ task: tasks.archiveTask(input.workspaceId, id) });
+          }
+          if (action === "run_now") {
+            await scheduler.runScheduledTask(input.workspaceId, id, null, "manual");
+            return result({ status: "running", taskId: id });
+          }
+          throw new AppError(400, "Unknown action");
+        },
+      ),
+      tool(
+        "read_task_runs",
+        "Read execution history and results for a scheduled task in this workspace.",
+        {
+          id: z.string(),
+          limit: z.number().int().min(1).max(20).default(5),
+        },
+        async ({ id, limit }) => {
+          signal.throwIfAborted();
+          if (!tasks) throw new AppError(503, "Task service not available");
+          return result({ runs: tasks.listTaskRuns(input.workspaceId, id, limit) });
         },
       ),
       tool(

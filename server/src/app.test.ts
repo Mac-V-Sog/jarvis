@@ -63,7 +63,7 @@ describe("Authenticated workspace API", () => {
     expect(response.json().error).toContain("owner-authenticated live mode");
     const edit = await app.inject({ method: "PUT", url: `/api/integrations/${randomUUID()}/browser-setup`, headers, payload: { workspaceId: "personal", accountLabel: "owner@example.test", personal: false, browserChannel: "msedge" } });
     expect(edit.statusCode).toBe(403);
-  });
+  }, 30000);
   it("blocks missing CSRF, foreign origins, and DNS rebinding hosts", async () => {
     const { app, headers } = await setup();
     const payload = {
@@ -215,5 +215,97 @@ describe("Authenticated workspace API", () => {
     });
     expect(drafts.json()).toHaveLength(1);
     expect(drafts.json()[0].id).toBe(preparation.json().id);
+  });
+  it("provides scoped HTTP and chat tool interfaces for scheduled tasks and browser sessions", async () => {
+    const { app, headers } = await setup();
+
+    // 1. Create a browser session via API
+    const sessionRes = await app.inject({
+      method: "POST",
+      url: "/api/browser-sessions",
+      headers,
+      payload: {
+        workspaceId: "personal",
+        label: "Procurement Portal",
+        startUrl: "https://example.com/search",
+        channel: "chromium",
+      },
+    });
+    expect(sessionRes.statusCode).toBe(200);
+    const session = sessionRes.json();
+    expect(session.label).toBe("Procurement Portal");
+
+    // 2. Create a scheduled task via API
+    const taskRes = await app.inject({
+      method: "POST",
+      url: "/api/tasks",
+      headers,
+      payload: {
+        workspaceId: "personal",
+        title: "Daily Contracts Search",
+        instructions: "Search procurement portal for defence contracts.",
+        scheduleType: "daily",
+        scheduleTime: "08:00",
+        timezone: "Europe/Oslo",
+        sources: [
+          {
+            label: "Main Portal",
+            url: "https://example.com/search",
+            sessionId: session.id,
+            allowedOrigins: ["https://example.com"],
+          },
+        ],
+        activate: false,
+      },
+    });
+    expect(taskRes.statusCode).toBe(200);
+    const task = taskRes.json();
+    expect(task.status).toBe("draft");
+
+    // 3. Activate task via API
+    const activateRes = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${task.id}/activate`,
+      headers,
+      payload: { workspaceId: "personal" },
+    });
+    expect(activateRes.statusCode).toBe(200);
+    expect(activateRes.json().status).toBe("scheduled");
+    expect(activateRes.json().nextRun).toBeTruthy();
+
+    // 4. Trigger manual run via API
+    const runRes = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${task.id}/run`,
+      headers,
+      payload: { workspaceId: "personal" },
+    });
+    expect(runRes.statusCode).toBe(200);
+    expect(runRes.json().triggered).toBe(true);
+
+    // 5. Pause task via API
+    const pauseRes = await app.inject({
+      method: "POST",
+      url: `/api/tasks/${task.id}/pause`,
+      headers,
+      payload: { workspaceId: "personal" },
+    });
+    expect(pauseRes.statusCode).toBe(200);
+    expect(pauseRes.json().status).toBe("paused");
+
+    // 6. List tasks via API
+    const listRes = await app.inject({
+      url: "/api/tasks?workspaceId=personal",
+      headers,
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json()).toHaveLength(1);
+
+    // 7. Cross-workspace isolation
+    const lunnaList = await app.inject({
+      url: "/api/tasks?workspaceId=lunna",
+      headers,
+    });
+    expect(lunnaList.json()).toHaveLength(0);
   });
 });

@@ -18,6 +18,9 @@ import { UsageLedger } from "./usage.js";
 import { wav, outlookTestLauncher } from "./test-fixtures.js";
 import { OutlookBrowser } from "./outlook-browser.js";
 import { passwordHash } from "./auth.js";
+import { TaskService } from "./tasks.js";
+import { TaskBrowser } from "./task-browser.js";
+import { ScheduledTaskRunner } from "./task-runner.js";
 
 async function freePort() {
   const server = createServer();
@@ -106,6 +109,143 @@ it("sets up a real-browser route through owner UI and scopes message opening", a
     await page.locator(".browser-panel").getByRole("button", { name: "Pause", exact: true }).click();
     await page.getByText("paused", { exact: true }).waitFor();
     expect(await page.getByRole("button", { name: "Inbox", exact: true }).isDisabled()).toBe(true);
+    expect(failures).toEqual([]);
+  } finally {
+    await browser.close();
+    await app.close();
+    database.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 60000);
+
+it("manages scheduled tasks, morning briefing preset, manual run, and report inspection in the UI", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "jarvis-tasks-ui-"));
+  const port = await freePort();
+  const config = readConfig({
+    PORT: String(port),
+    JARVIS_ORIGIN: `http://127.0.0.1:${port}`,
+    JARVIS_DATA_DIR: directory,
+    JARVIS_MODE: "live",
+    JARVIS_PASSWORD_HASH: await passwordHash("test-owner-password"),
+    JARVIS_SESSION_KEY: "ab".repeat(32),
+  });
+  const database = openDatabase(":memory:");
+  const tasks = new TaskService(database);
+  const taskBrowser = new TaskBrowser(directory);
+  const runtime = {
+    respond: async () =>
+      "**Briefing Summary**\n- **Schedule:** 08:00\n- **Status:** Active",
+  } as unknown as JarvisRuntime;
+  const taskRunner = new ScheduledTaskRunner({
+    database,
+    tasks,
+    taskBrowser,
+    runtime,
+  });
+  const app = await createApp({
+    config,
+    database,
+    memory: new MemoryService(database),
+    integrations: new IntegrationService(database),
+    runtime,
+    tasks,
+    taskBrowser,
+    taskRunner,
+  });
+  await app.register(staticFiles, { root: join(process.cwd(), "client/dist") });
+  await app.listen({ port, host: "127.0.0.1" });
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(15000);
+  const failures: string[] = [];
+  page.on("pageerror", (error) => failures.push(error.message));
+  try {
+    await page.goto(config.origin);
+    await page.locator('input[type="password"]').fill("test-owner-password");
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+
+    // 1. Navigate to Tasks tab
+    await page.getByRole("button", { name: "Tasks", exact: true }).click();
+    await page.getByRole("heading", { name: "Scheduled Tasks", exact: true }).waitFor();
+
+    // 2. Open create task modal and apply Morning Briefing preset
+    await page.getByRole("button", { name: "New Task", exact: true }).click();
+    await page.getByRole("button", { name: "Morning Briefing Preset", exact: true }).click();
+
+    // Verify fields populated
+    expect(await page.getByLabel("Title", { exact: true }).inputValue()).toBe("Daily Morning Briefing");
+    expect(await page.getByLabel("Task Instructions", { exact: true }).inputValue()).toContain("Review approved sources");
+
+    // 3. Save and activate
+    await page.getByRole("button", { name: "Save and Activate", exact: true }).click();
+    await page.getByRole("heading", { name: "Daily Morning Briefing", exact: true }).waitFor();
+    await page.getByText("scheduled", { exact: true }).waitFor();
+
+    // 4. Trigger Run Now
+    await page.getByRole("button", { name: "Run Now", exact: true }).click();
+    await page.waitForTimeout(1000);
+
+    // 5. Open Reports & History
+    await page.getByRole("button", { name: "Reports & History", exact: true }).click();
+    await page.getByRole("heading", { name: "Execution History & Reports", exact: true }).waitFor();
+    await page.getByText("Briefing Summary").waitFor();
+    expect(await page.locator(".notice strong", { hasText: "Briefing Summary" }).count()).toBe(1);
+
+    // 6. Test responsive viewports
+    const artifacts = join(process.cwd(), "artifacts");
+    mkdirSync(artifacts, { recursive: true });
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: join(artifacts, `tasks-ui-${width}.png`), fullPage: true });
+    }
+
+    // Close modal
+    await page.locator('.modal').getByRole("button").first().click();
+
+    // 7. Pause and Resume task
+    await page.getByRole("button", { name: "Pause", exact: true }).click();
+    await page.getByText("paused", { exact: true }).waitFor();
+
+    await page.getByRole("button", { name: "Resume", exact: true }).click();
+    await page.getByText("scheduled", { exact: true }).waitFor();
+
+    // 8. Test typing in the chat to interact with the assistant
+    await page.getByRole("button", { name: "Chat", exact: true }).click();
+    await page.getByRole("textbox", { name: "Message", exact: true }).waitFor();
+    await page
+      .getByRole("textbox", { name: "Message", exact: true })
+      .fill("Can you check what scheduled tasks are active?");
+    await page
+      .getByRole("button", { name: "Send message", exact: true })
+      .click();
+
+    // Verify user message appears in chat
+    await page
+      .getByText("Can you check what scheduled tasks are active?", {
+        exact: true,
+      })
+      .waitFor();
+
+    // Verify assistant responds in chat with rendered markdown formatting (bold and lists)
+    await page
+      .locator(".message.assistant strong", { hasText: "Briefing Summary" })
+      .waitFor();
+    expect(
+      await page
+        .locator(".message.assistant strong", { hasText: "Schedule:" })
+        .count(),
+    ).toBe(1);
+    expect(
+      await page.locator(".message.assistant li", { hasText: "Active" }).count(),
+    ).toBe(1);
+    const messageHtml = await page
+      .locator(".message.assistant .markdown-body")
+      .first()
+      .innerHTML();
+    expect(messageHtml).not.toContain("**Schedule:**");
+    expect(messageHtml).toContain("<strong>Schedule:</strong>");
+
     expect(failures).toEqual([]);
   } finally {
     await browser.close();

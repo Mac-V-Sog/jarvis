@@ -3,12 +3,19 @@ import type Database from "better-sqlite3";
 import { nextCheck, type IntegrationService } from "./integrations.js";
 import type { WorkspaceKey } from "./types.js";
 import type { MemoryService } from "./memory.js";
+import type { TaskService } from "./tasks.js";
+import type { ScheduledTaskRunner } from "./task-runner.js";
 import { AppError } from "./errors.js";
 import { z } from "zod";
 
 export class MonitorScheduler {
   private timer?: ReturnType<typeof setInterval>;
   private running?: {
+    id: string;
+    controller: AbortController;
+    done: Promise<unknown>;
+  };
+  private runningTask?: {
     id: string;
     controller: AbortController;
     done: Promise<unknown>;
@@ -21,10 +28,19 @@ export class MonitorScheduler {
     private readonly database: Database.Database,
     private readonly integrations: IntegrationService,
     private readonly memory: MemoryService,
+    private readonly tasks?: TaskService,
+    private readonly taskRunner?: ScheduledTaskRunner,
   ) {
     integrations.onPause = (id) => {
       if (this.running?.id === id) this.running.controller.abort();
     };
+    if (tasks) {
+      tasks.onAbort = (taskId) => {
+        if (this.runningTask?.id === taskId) {
+          this.runningTask.controller.abort();
+        }
+      };
+    }
   }
   jobs(workspace: WorkspaceKey) {
     return this.database
@@ -162,12 +178,40 @@ export class MonitorScheduler {
   async close() {
     clearInterval(this.timer);
     this.running?.controller.abort();
-    await this.running?.done;
-    await this.maintenance;
+    this.runningTask?.controller.abort();
+    await Promise.allSettled([
+      this.running?.done,
+      this.runningTask?.done,
+      this.maintenance,
+    ]);
   }
   async tick(now = new Date()) {
     this.deliverReminders(now);
-    if (this.running || this.maintenance) return;
+    if (this.running || this.runningTask || this.maintenance) return;
+
+    // Check due scheduled tasks
+    if (this.tasks && this.taskRunner) {
+      for (const workspace of ["personal", "lunna"] as const) {
+        const dueTask = this.tasks
+          .listTasks(workspace)
+          .find(
+            (t) =>
+              t.status === "scheduled" &&
+              t.nextRun &&
+              t.nextRun <= now.toISOString(),
+          );
+        if (dueTask) {
+          await this.runScheduledTask(
+            workspace,
+            dueTask.id,
+            dueTask.nextRun,
+            "scheduled",
+          ).catch(() => {});
+          return;
+        }
+      }
+    }
+
     for (const workspace of ["personal", "lunna"] as const) {
       const due = this.integrations
         .list(workspace)
@@ -195,6 +239,44 @@ export class MonitorScheduler {
         this.maintenance = undefined;
       }
     }
+  }
+
+  isTaskRunning(taskId?: string): boolean {
+    return taskId
+      ? this.runningTask?.id === taskId
+      : Boolean(this.runningTask);
+  }
+
+  async runScheduledTask(
+    workspace: WorkspaceKey,
+    taskId: string,
+    scheduledSlot: string | null = null,
+    triggerType: "scheduled" | "manual" = "manual",
+  ) {
+    if (!this.tasks || !this.taskRunner) {
+      throw new AppError(503, "Task runner is not configured");
+    }
+    if (this.runningTask) {
+      throw new AppError(409, "A scheduled task is already running");
+    }
+
+    const controller = new AbortController();
+    const done = Promise.resolve()
+      .then(() =>
+        this.taskRunner!.executeTask(
+          workspace,
+          taskId,
+          scheduledSlot,
+          triggerType,
+          controller.signal,
+        ),
+      )
+      .finally(() => {
+        this.runningTask = undefined;
+      });
+
+    this.runningTask = { id: taskId, controller, done };
+    return done;
   }
   check(workspace: WorkspaceKey, id: string) {
     const integration = this.integrations.require(workspace, id);

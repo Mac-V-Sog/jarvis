@@ -7,6 +7,7 @@ dist/
 .env.*
 !.env.example
 artifacts/
+.playwright-mcp/
 *.tsbuildinfo
 *.sqlite-wal
 *.sqlite-shm

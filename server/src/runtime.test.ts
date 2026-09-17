@@ -147,4 +147,51 @@ describe("Runtime safety", () => {
     ).rejects.toThrow();
     expect(ledger.totals().uncertain).toBe(20);
   });
+  it("resolves model roles, applies task bounds, and rejects duplicate operationId replays", async () => {
+    const { config, database } = setup();
+    const ledger = new UsageLedger(database, 100, 0.8);
+    const controller = new AbortController();
+    const runtime = new JarvisRuntime(
+      {
+        ...config,
+        JARVIS_MODEL: "claude-main",
+        JARVIS_ECONOMY_MODEL: "claude-economy",
+        JARVIS_BRIEFING_MODEL: "claude-briefing",
+        JARVIS_RUNTIME: "claude",
+      },
+      ledger,
+      async function* ({ options }) {
+        expect(options.model).toBe("claude-briefing");
+        expect(options.maxBudgetUsd).toBe(0.35);
+        expect(options.maxTurns).toBe(20);
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "Briefing complete",
+          total_cost_usd: 0.1,
+        } as never;
+      },
+    );
+
+    const input = {
+      workspaceId: "personal" as const,
+      message: "Run morning briefing",
+      memories: [],
+      abortSignal: controller.signal,
+      modelRole: "briefing" as const,
+      maxBudgetUsd: 0.35,
+      maxTurns: 20,
+      timeoutSeconds: 300,
+      operationId: "task_run:test_briefing:2026-09-22T06:00:00Z",
+    };
+
+    const res = await runtime.respond(input);
+    expect(res).toBe("Briefing complete");
+
+    // Second call with same operationId rejected by ledger replay protection
+    await expect(runtime.respond(input)).rejects.toThrow(
+      "Metered request was already submitted",
+    );
+  });
 });

@@ -28,6 +28,9 @@ import { VoiceService, maxAudioBytes } from "./voice.js";
 import { PreparationService } from "./preparation.js";
 import { monitoringSchema } from "./integrations.js";
 import { outlookOrigin, type OutlookBrowser } from "./outlook-browser.js";
+import { TaskService, taskSourceSchema } from "./tasks.js";
+import { TaskBrowser } from "./task-browser.js";
+import { ScheduledTaskRunner } from "./task-runner.js";
 
 export const workspaceSchema = z.enum(["personal", "lunna"]);
 const scopedQuery = z.object({ workspaceId: workspaceSchema });
@@ -53,6 +56,9 @@ export type Dependencies = {
   scheduler?: MonitorScheduler;
   graph?: GraphSetup;
   outlook?: OutlookBrowser;
+  tasks?: TaskService;
+  taskBrowser?: TaskBrowser;
+  taskRunner?: ScheduledTaskRunner;
 };
 
 export async function createApp(dependencies: Dependencies) {
@@ -108,12 +114,27 @@ export async function createApp(dependencies: Dependencies) {
       Math.round(config.JARVIS_METERED_GBP * 100),
       config.JARVIS_GBP_PER_USD,
     );
+  const taskBrowser =
+    dependencies.taskBrowser ?? new TaskBrowser(config.dataDir);
+  const tasks =
+    dependencies.tasks ?? new TaskService(dependencies.database);
+  tasks.recover();
+  const taskRunner =
+    dependencies.taskRunner ??
+    new ScheduledTaskRunner({
+      database: dependencies.database,
+      tasks,
+      taskBrowser,
+      runtime: dependencies.runtime,
+    });
   const scheduler =
     dependencies.scheduler ??
     new MonitorScheduler(
       dependencies.database,
       dependencies.integrations,
       dependencies.memory,
+      tasks,
+      taskRunner,
     );
   scheduler.canMaintain = () => !chat.busy;
   const preparation = new PreparationService(
@@ -140,6 +161,8 @@ export async function createApp(dependencies: Dependencies) {
       dependencies.fixture,
       dependencies.browser,
       config.JARVIS_MODE === "live" ? dependencies.outlook : undefined,
+      tasks,
+      taskBrowser,
     );
   dependencies.memory.onChange = (workspace, forgotten) => {
     voice.close(workspace);
@@ -175,6 +198,8 @@ export async function createApp(dependencies: Dependencies) {
   };
   scheduler.onChange = (workspace) =>
     chat.publish(workspace, { type: "notifications" });
+  tasks.onChange = (workspace) =>
+    chat.publish(workspace, { type: "tasks" });
   for (const workspace of ["personal", "lunna"] as const)
     writeReadableViews(
       join(config.dataDir, "views"),
@@ -187,6 +212,7 @@ export async function createApp(dependencies: Dependencies) {
     voice.close();
     await chat.close();
     await scheduler.close();
+    await taskBrowser.close();
     await dependencies.browser?.close();
     await dependencies.outlook?.close();
     await dependencies.graph?.close();
@@ -552,6 +578,224 @@ export async function createApp(dependencies: Dependencies) {
         request.params.id,
         request.body.action,
       ),
+  );
+
+  // ----------------------------------------------------
+  // Scheduled Tasks API
+  // ----------------------------------------------------
+  app.get(
+    "/api/tasks",
+    { schema: { querystring: scopedQuery } },
+    async (request) => tasks.listTasks(request.query.workspaceId),
+  );
+  app.post(
+    "/api/tasks",
+    {
+      schema: {
+        body: scopedQuery.extend({
+          title: z.string().trim().min(1).max(120),
+          instructions: z.string().trim().min(1).max(8000),
+          scheduleType: z
+            .enum(["one_off", "daily", "weekdays", "weekly"])
+            .default("daily"),
+          scheduleTime: z
+            .string()
+            .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+            .default("08:00"),
+          timezone: z.string().min(1).max(50).default("Europe/Oslo"),
+          modelRole: z.enum(["main", "economy", "briefing"]).default("main"),
+          maxRuntimeSeconds: z.number().int().min(30).max(1800).default(300),
+          maxToolSteps: z.number().int().min(5).max(100).default(40),
+          maxSpendUsd: z.number().positive().max(5).default(0.25),
+          resultPolicy: z.enum(["all", "changes_only"]).default("all"),
+          notifyPolicy: z.enum(["in_app", "none"]).default("in_app"),
+          sources: z.array(taskSourceSchema).max(10).default([]),
+          upstreamTaskIds: z.array(z.string().uuid()).max(10).default([]),
+          activate: z.boolean().default(false),
+        }),
+      },
+    },
+    async (request) => tasks.createTask(request.body.workspaceId, request.body),
+  );
+  app.get(
+    "/api/tasks/:id",
+    { schema: { params: idParams, querystring: scopedQuery } },
+    async (request) =>
+      tasks.getTask(request.query.workspaceId, request.params.id),
+  );
+  app.put(
+    "/api/tasks/:id",
+    {
+      schema: {
+        params: idParams,
+        body: scopedQuery.extend({
+          title: z.string().trim().min(1).max(120).optional(),
+          instructions: z.string().trim().min(1).max(8000).optional(),
+          scheduleType: z
+            .enum(["one_off", "daily", "weekdays", "weekly"])
+            .optional(),
+          scheduleTime: z
+            .string()
+            .regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+            .optional(),
+          timezone: z.string().min(1).max(50).optional(),
+          modelRole: z.enum(["main", "economy", "briefing"]).optional(),
+          maxRuntimeSeconds: z.number().int().min(30).max(1800).optional(),
+          maxToolSteps: z.number().int().min(5).max(100).optional(),
+          maxSpendUsd: z.number().positive().max(5).optional(),
+          resultPolicy: z.enum(["all", "changes_only"]).optional(),
+          notifyPolicy: z.enum(["in_app", "none"]).optional(),
+          sources: z.array(taskSourceSchema).max(10).optional(),
+          upstreamTaskIds: z.array(z.string().uuid()).max(10).optional(),
+          expectedRevision: z.number().int().positive().optional(),
+          reapprove: z.boolean().default(false),
+        }),
+      },
+    },
+    async (request) =>
+      tasks.updateTask(
+        request.body.workspaceId,
+        request.params.id,
+        request.body,
+      ),
+  );
+  app.post(
+    "/api/tasks/:id/activate",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) =>
+      tasks.activateTask(request.body.workspaceId, request.params.id),
+  );
+  app.post(
+    "/api/tasks/:id/pause",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) =>
+      tasks.pauseTask(request.body.workspaceId, request.params.id),
+  );
+  app.post(
+    "/api/tasks/:id/resume",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) =>
+      tasks.resumeTask(request.body.workspaceId, request.params.id),
+  );
+  app.post(
+    "/api/tasks/:id/archive",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) =>
+      tasks.archiveTask(request.body.workspaceId, request.params.id),
+  );
+  app.post(
+    "/api/tasks/:id/run",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) => {
+      await scheduler.runScheduledTask(
+        request.body.workspaceId,
+        request.params.id,
+        null,
+        "manual",
+      );
+      return { triggered: true };
+    },
+  );
+  app.delete(
+    "/api/tasks/:id",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) => {
+      tasks.deleteTask(request.body.workspaceId, request.params.id);
+      return { deleted: true };
+    },
+  );
+  app.get(
+    "/api/tasks/:id/runs",
+    {
+      schema: {
+        params: idParams,
+        querystring: scopedQuery.extend({
+          limit: z.coerce.number().int().min(1).max(50).default(20),
+        }),
+      },
+    },
+    async (request) =>
+      tasks.listTaskRuns(
+        request.query.workspaceId,
+        request.params.id,
+        request.query.limit,
+      ),
+  );
+  app.get(
+    "/api/tasks/runs/:id",
+    { schema: { params: idParams, querystring: scopedQuery } },
+    async (request) =>
+      tasks.getTaskRun(request.query.workspaceId, request.params.id),
+  );
+
+  // ----------------------------------------------------
+  // Browser Sessions API
+  // ----------------------------------------------------
+  app.get(
+    "/api/browser-sessions",
+    { schema: { querystring: scopedQuery } },
+    async (request) => tasks.listBrowserSessions(request.query.workspaceId),
+  );
+  app.post(
+    "/api/browser-sessions",
+    {
+      schema: {
+        body: scopedQuery.extend({
+          label: z.string().trim().min(1).max(100),
+          startUrl: z.string().url().max(1000),
+          channel: z.enum(["chromium", "msedge"]).default("chromium"),
+        }),
+      },
+    },
+    async (request) =>
+      tasks.createBrowserSession(request.body.workspaceId, request.body),
+  );
+  app.post(
+    "/api/browser-sessions/:id/login",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) => {
+      const session = tasks.getBrowserSession(
+        request.body.workspaceId,
+        request.params.id,
+      );
+      return taskBrowser.beginOwnerLogin(
+        request.body.workspaceId,
+        request.params.id,
+        session.startUrl,
+        session.channel,
+      );
+    },
+  );
+  app.post(
+    "/api/browser-sessions/:id/complete",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) => {
+      await taskBrowser.finishOwnerLogin(
+        request.body.workspaceId,
+        request.params.id,
+      );
+      return tasks.updateBrowserSession(
+        request.body.workspaceId,
+        request.params.id,
+        {
+          status: "ready",
+        },
+      );
+    },
+  );
+  app.delete(
+    "/api/browser-sessions/:id",
+    { schema: { params: idParams, body: scopedQuery } },
+    async (request) => {
+      taskBrowser
+        .getProfiles()
+        .resetProfile(request.body.workspaceId, request.params.id);
+      tasks.deleteBrowserSession(
+        request.body.workspaceId,
+        request.params.id,
+      );
+      return { deleted: true };
+    },
   );
   app.get(
     "/api/integrations/:id/monitoring",

@@ -17,6 +17,9 @@ import { HostedEmbeddings } from "./embeddings.js";
 import { GraphSetup } from "./graph.js";
 import { lockInstance } from "./instance.js";
 import { OutlookBrowser } from "./outlook-browser.js";
+import { TaskService } from "./tasks.js";
+import { TaskBrowser } from "./task-browser.js";
+import { ScheduledTaskRunner } from "./task-runner.js";
 
 async function start() {
   if (process.argv.includes("--help")) {
@@ -36,6 +39,7 @@ async function start() {
   let fixture: MailboxFixture | undefined;
   let browser: ManagedBrowser | undefined;
   let outlook: OutlookBrowser | undefined;
+  let taskBrowser: TaskBrowser | undefined;
   let scheduler: MonitorScheduler | undefined;
   let graph: GraphSetup | undefined;
   let app: Awaited<ReturnType<typeof createApp>> | undefined;
@@ -49,6 +53,7 @@ async function start() {
         graph?.close(),
         browser?.close(),
         outlook?.close(),
+        taskBrowser?.close(),
         fixture?.close(),
       ]);
       if (database?.open) database.close();
@@ -80,12 +85,28 @@ async function start() {
       new ManagedBrowserProfiles(join(config.dataDir, "browser-profiles")),
       () => browser!.close(),
     );
+    taskBrowser = new TaskBrowser(config.dataDir);
+    const tasks = new TaskService(database);
+    tasks.recover();
+    const runtime = new JarvisRuntime(config, ledger);
+    const taskRunner = new ScheduledTaskRunner({
+      database,
+      tasks,
+      taskBrowser,
+      runtime,
+    });
     if (config.JARVIS_MODE === "live")
       for (const workspace of ["personal", "lunna"] as const)
         for (const integration of integrations.list(workspace))
           if (integration.provider === "outlook-browser" && integration.lastSuccessfulTest)
             integrations.connectors.set(integration.id, outlook.connector(integration));
-    scheduler = new MonitorScheduler(database, integrations, memory);
+    scheduler = new MonitorScheduler(
+      database,
+      integrations,
+      memory,
+      tasks,
+      taskRunner,
+    );
     graph = config.JARVIS_GRAPH_CLIENT_ID
       ? new GraphSetup(config, database, integrations)
       : undefined;
@@ -101,7 +122,10 @@ async function start() {
       outlook,
       scheduler,
       graph,
-      runtime: new JarvisRuntime(config, ledger),
+      runtime,
+      tasks,
+      taskBrowser,
+      taskRunner,
     });
     const assets = join(process.cwd(), "client", "dist");
     if (existsSync(assets)) await app.register(fastifyStatic, { root: assets });

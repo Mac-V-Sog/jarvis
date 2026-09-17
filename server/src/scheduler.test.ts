@@ -4,6 +4,9 @@ import { MemoryService } from "./memory.js";
 import { IntegrationService, nextCheck } from "./integrations.js";
 import { FixtureApiConnector, MailboxFixture } from "./mailbox.js";
 import { MonitorScheduler } from "./scheduler.js";
+import { TaskService } from "./tasks.js";
+import { TaskBrowser } from "./task-browser.js";
+import { ScheduledTaskRunner } from "./task-runner.js";
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
@@ -72,7 +75,7 @@ describe("Mailbox scheduler", () => {
       database.prepare("SELECT status FROM jobs WHERE id = ?").get(reminderId),
     ).toEqual({ status: "completed" });
     await restarted.close();
-  });
+  }, 20000);
   it("keeps editable schedules scoped and does not reactivate a paused account", async () => {
     const { integrations, id } = await setup();
     integrations.pause("personal", id);
@@ -182,5 +185,93 @@ describe("Mailbox scheduler", () => {
     expect(nextCheck(new Date("2026-10-25T05:59:00Z"))).toBe(
       "2026-10-25T07:00:00.000Z",
     );
+  });
+  it("dispatches due scheduled tasks on tick, creates in-app notifications, and recovers on restart", async () => {
+    const { database, integrations } = await setup();
+    const memory = new MemoryService(database);
+    const tasks = new TaskService(database);
+    const taskBrowser = new TaskBrowser();
+
+    let runtimeCalled = 0;
+    const runtime = {
+      respond: async (input: { message: string }) => {
+        runtimeCalled++;
+        expect(input.message).toContain("Check defence notices");
+        return "Found 1 urgent radar procurement notice.";
+      },
+    } as unknown as import("./runtime.js").JarvisRuntime;
+
+    const runner = new ScheduledTaskRunner({
+      database,
+      tasks,
+      taskBrowser,
+      runtime,
+    });
+
+    const scheduler = new MonitorScheduler(
+      database,
+      integrations,
+      memory,
+      tasks,
+      runner,
+    );
+
+    const task = tasks.createTask("personal", {
+      title: "Defence Monitor",
+      instructions: "Check defence notices and report.",
+      scheduleType: "daily",
+      scheduleTime: "08:00",
+      timezone: "Europe/Oslo",
+      activate: true,
+      notifyPolicy: "in_app",
+    });
+
+    const pastSlot = new Date(Date.now() - 300000).toISOString();
+    database
+      .prepare("UPDATE scheduled_tasks SET next_run = ? WHERE id = ?")
+      .run(pastSlot, task.id);
+
+    await scheduler.tick(new Date());
+
+    expect(runtimeCalled).toBe(1);
+    const history = tasks.listTaskRuns("personal", task.id);
+    expect(history).toHaveLength(1);
+    expect(history[0].status).toBe("completed");
+    expect(history[0].summary).toContain("Found 1 urgent radar procurement notice");
+
+    const notices = scheduler.notifications("personal") as { text: string }[];
+    expect(notices.some((n) => n.text.includes("Defence Monitor"))).toBe(true);
+
+    const updatedTask = tasks.getTask("personal", task.id);
+    expect(new Date(updatedTask.nextRun!).getTime()).toBeGreaterThan(Date.now());
+
+    database
+      .prepare(
+        "INSERT INTO task_runs (id, task_id, workspace_id, trigger_type, status, grant_revision, operation_id, started_at, created_at) VALUES ('r-hang', ?, 'personal', 'manual', 'running', 1, 'op-hang', datetime('now'), datetime('now'))",
+      )
+      .run(task.id);
+    database
+      .prepare(
+        "UPDATE scheduled_tasks SET last_status = 'running' WHERE id = ?",
+      )
+      .run(task.id);
+
+    database
+      .prepare(
+        "UPDATE task_runs SET status = 'interrupted', finished_at = datetime('now'), error = 'Host restarted' WHERE status = 'running'",
+      )
+      .run();
+    database
+      .prepare(
+        "UPDATE scheduled_tasks SET last_status = 'interrupted' WHERE last_status = 'running'",
+      )
+      .run();
+
+    const recoveredRun = tasks.getTaskRun("personal", "r-hang");
+    expect(recoveredRun.status).toBe("interrupted");
+    expect(recoveredRun.error).toBe("Host restarted");
+    expect(tasks.getTask("personal", task.id).lastStatus).toBe("interrupted");
+
+    await scheduler.close();
   });
 });

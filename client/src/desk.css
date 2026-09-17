@@ -283,6 +283,91 @@ nav button[aria-current] {
   font-size: 13px;
   min-width: 100px;
 }
+.markdown-body {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.markdown-body p {
+  margin: 0 0 0.85em;
+}
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0.4em 0 0.85em;
+  padding-left: 1.4em;
+}
+.markdown-body ul:last-child,
+.markdown-body ol:last-child {
+  margin-bottom: 0;
+}
+.markdown-body li {
+  margin-bottom: 0.25em;
+}
+.markdown-body strong {
+  font-weight: 700;
+  color: inherit;
+}
+.markdown-body em {
+  font-style: italic;
+}
+.markdown-body code {
+  font-family: "DM Mono", monospace;
+  font-size: 0.85em;
+  background: rgba(0, 0, 0, 0.06);
+  padding: 0.15em 0.35em;
+  border-radius: 3px;
+}
+.markdown-body pre {
+  background: #172820;
+  color: #e7edea;
+  padding: 12px 16px;
+  border-radius: 4px;
+  overflow-x: auto;
+  font-family: "DM Mono", monospace;
+  font-size: 13px;
+  margin: 0.8em 0;
+  white-space: pre;
+}
+.markdown-body pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5 {
+  font-weight: 600;
+  margin: 1.1em 0 0.4em;
+  line-height: 1.35;
+}
+.markdown-body h1:first-child,
+.markdown-body h2:first-child,
+.markdown-body h3:first-child,
+.markdown-body h4:first-child,
+.markdown-body h5:first-child {
+  margin-top: 0;
+}
+.markdown-body blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 12px;
+  margin: 0.8em 0;
+  color: var(--muted);
+  font-style: italic;
+}
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.markdown-body hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 1.2em 0;
+}
 .working {
   margin-left: 12px;
   color: var(--accent);

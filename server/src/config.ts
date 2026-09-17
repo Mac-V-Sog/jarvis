@@ -19,6 +19,8 @@ const environment = z.object({
   JARVIS_SESSION_KEY: z.string().optional(),
   JARVIS_MASTER_KEY: z.string().optional(),
   JARVIS_MODEL: z.string().optional(),
+  JARVIS_ECONOMY_MODEL: z.string().optional(),
+  JARVIS_BRIEFING_MODEL: z.string().optional(),
   ANTHROPIC_API_KEY: z.string().optional(),
   JARVIS_PROVIDER: z.enum(["anthropic", "openrouter"]).default("anthropic"),
   OPENROUTER_API_KEY: z.string().optional(),
@@ -159,7 +161,22 @@ export function readLiveConfig(
     JARVIS_PROVIDER: provider,
     JARVIS_MODEL: env.JARVIS_MODEL ??
       (provider === "openrouter" ? "anthropic/claude-haiku-4.5" : undefined),
+    JARVIS_ECONOMY_MODEL: env.JARVIS_ECONOMY_MODEL,
+    JARVIS_BRIEFING_MODEL: env.JARVIS_BRIEFING_MODEL,
   });
+}
+
+export function resolveModelRole(
+  config: Config,
+  role: "main" | "economy" | "briefing" = "main",
+): string | undefined {
+  if (role === "economy" && config.JARVIS_ECONOMY_MODEL) {
+    return config.JARVIS_ECONOMY_MODEL;
+  }
+  if (role === "briefing" && config.JARVIS_BRIEFING_MODEL) {
+    return config.JARVIS_BRIEFING_MODEL;
+  }
+  return config.JARVIS_MODEL;
 }
 
 export type Config = ReturnType<typeof readConfig>;
