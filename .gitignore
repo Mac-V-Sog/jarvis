@@ -1,0 +1,14 @@
+node_modules/
+data/
+views/
+client/dist/
+dist/
+.env
+.env.*
+!.env.example
+artifacts/
+*.tsbuildinfo
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite
